@@ -1,26 +1,41 @@
 """Tests for the ethernet final-validation coexistence gate and schema bounds."""
 
+from collections.abc import Callable
+from pathlib import Path
+
 import pytest
 from voluptuous import Invalid
 
 from esphome import config_validation as cv
+import esphome.codegen as cg
 from esphome.components.esp32 import (
     KEY_BOARD,
     KEY_IDF_VERSION,
     KEY_VARIANT,
     VARIANT_ESP32,
     VARIANT_ESP32S3,
+    VARIANT_ESP32S31,
 )
 from esphome.components.ethernet import (
     CONF_CLOCK_SPEED,
     CONFIG_SCHEMA,
+    DOMAIN,
+    EthernetComponent,
     _final_validate_wifi,
+    register_connect_state_listener,
 )
 from esphome.components.network import _validate_priority_list
-from esphome.const import CONF_AP, CONF_NETWORKS, CONF_PRIORITY, PlatformFramework
-from esphome.core import CORE
+from esphome.const import (
+    CONF_AP,
+    CONF_ID,
+    CONF_NETWORKS,
+    CONF_PRIORITY,
+    PlatformFramework,
+)
+from esphome.core import CORE, ID
 import esphome.final_validate as fv
 
+from ..helpers import get_define_value
 from ..types import SetCoreConfigCallable
 
 _CH390_CONFIG = {
@@ -102,6 +117,39 @@ def test_ch390_rejects_clock_speed_above_the_datasheet_maximum(
         CONFIG_SCHEMA({**_CH390_CONFIG, CONF_CLOCK_SPEED: "80MHz"})
 
 
+@pytest.mark.parametrize(
+    ("idf_version", "match"),
+    [
+        (
+            cv.Version(5, 5, 3),
+            r"\(RGMII\) PHY requires ESP-IDF 6\.0\.0 or newer, got 5\.5\.3",
+        ),
+        (cv.Version(6, 0, 0), None),
+    ],
+)
+def test_rgmii_phy_needs_idf_6(
+    set_core_config: SetCoreConfigCallable,
+    idf_version: cv.Version,
+    match: str | None,
+) -> None:
+    """The internal EMAC only drives RGMII from ESP-IDF 6.0 on."""
+    set_core_config(
+        PlatformFramework.ESP32_IDF,
+        platform_data={
+            KEY_BOARD: "esp32-s31-devkitc-1",
+            KEY_VARIANT: VARIANT_ESP32S31,
+            KEY_IDF_VERSION: idf_version,
+        },
+    )
+    CORE.name = "rgmii-test"
+    config = {"type": "GENERIC", "mdc_pin": 23, "mdio_pin": 18}
+    if match is None:
+        CONFIG_SCHEMA(config)
+    else:
+        with pytest.raises(Invalid, match=match):
+            CONFIG_SCHEMA(config)
+
+
 _LAN8720_CONFIG = {"type": "LAN8720", "mdc_pin": 23, "mdio_pin": 18}
 
 
@@ -137,3 +185,21 @@ def test_rmii_requires_clk(set_core_config: SetCoreConfigCallable) -> None:
     _set_esp32_core(set_core_config)
     with pytest.raises(Invalid, match=r"required key not provided @ data\['clk'\]"):
         CONFIG_SCHEMA(_LAN8720_CONFIG)
+
+
+def test_connect_state_listeners_size_the_list() -> None:
+    eth_id = ID("eth", type=EthernetComponent)
+    CORE.config = {DOMAIN: {CONF_ID: eth_id}}
+    CORE.register_variable(eth_id, cg.MockObj("eth"))
+    CORE.add_job(register_connect_state_listener, cg.MockObj("a"))
+    CORE.add_job(register_connect_state_listener, cg.MockObj("b"))
+    CORE.flush_tasks()
+    assert get_define_value("ESPHOME_ETHERNET_CONNECT_STATE_LISTENERS") == "2"
+
+
+def test_no_connect_state_listener_emits_zero(
+    generate_main: Callable[[str | Path], str],
+    component_config_path: Callable[[str], Path],
+) -> None:
+    generate_main(component_config_path("rmii_defaults.yaml"))
+    assert get_define_value("ESPHOME_ETHERNET_CONNECT_STATE_LISTENERS") == "0"
