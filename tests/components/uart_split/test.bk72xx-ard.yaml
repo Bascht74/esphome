@@ -1,0 +1,23 @@
+packages:
+  uart: !include ../../test_build_components/common/uart/bk72xx-ard.yaml
+  uart_split: !include common.yaml
+
+wifi:
+  ssid: MySSID
+  password: password1
+
+api:
+
+# Asks for load_settings(), which LibreTiny compiles in on request only.
+serial_proxy:
+  - id: split_proxy
+    uart_id: bus
+    name: Split Proxy
+    port_type: RS232
+
+interval:
+  - interval: 60s
+    then:
+      - lambda: |-
+          id(bus).load_settings();
+          id(bus).load_settings(false);
